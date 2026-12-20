@@ -1,6 +1,7 @@
 import { db, persist, usage } from './db.js';
 import { search, reverse } from './geocode.js';
 import { matrix, rowFrom, routeLine, haversine } from './routing.js';
+import { icon } from './icons.js';
 
 /* ============ Utilità ============ */
 const $ = s => document.querySelector(s);
@@ -33,6 +34,7 @@ const DEFAULTS = {
   depot: null,          // { lat, lon, title, sub }
   service: 2,           // minuti di sosta standard
   navApp: 'apple',      // apple | google | waze
+  theme: 'auto',        // auto | light | dark
 };
 let settings = { ...DEFAULTS };
 let route = null;       // giro attivo
@@ -188,28 +190,55 @@ function executedDistance() {
   return d;
 }
 
+/* ============ Tema chiaro / scuro ============ */
+const darkMq = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => settings.theme === 'dark' || (settings.theme === 'auto' && darkMq.matches);
+function applyTheme() {
+  const dark = isDark();
+  document.documentElement.classList.toggle('dark', dark);
+  document.querySelector('meta[name="theme-color"]:not([media])')?.remove();
+  if (map) {
+    const want = dark ? 'dark' : 'light';
+    if (map._giroStyle !== want) { map._giroStyle = want; mapReady = false; map.setStyle(styleUrl()); }
+  }
+}
+const styleUrl = () => `https://tiles.openfreemap.org/styles/${isDark() ? 'dark' : 'liberty'}`;
+darkMq.addEventListener?.('change', applyTheme);
+
 /* ============ Mappa ============ */
-let map = null, markers = [], depotMarker = null, mapReady = false;
+let map = null, markers = [], depotMarker = null, mapReady = false, geo = null;
+
+function addRouteLayers() {
+  mapReady = true;
+  if (!map.getSource('route')) map.addSource('route', { type: 'geojson', data: route?.line || { type: 'FeatureCollection', features: [] } });
+  const dark = isDark();
+  map.addLayer({ id: 'route-casing', type: 'line', source: 'route', paint: { 'line-color': dark ? '#0a3d80' : '#ffffff', 'line-width': 9 }, layout: { 'line-join': 'round', 'line-cap': 'round' } });
+  map.addLayer({ id: 'route-line', type: 'line', source: 'route', paint: { 'line-color': dark ? '#0a84ff' : '#007aff', 'line-width': 5 }, layout: { 'line-join': 'round', 'line-cap': 'round' } });
+}
 
 function initMap() {
   const center = settings.depot ? [settings.depot.lon, settings.depot.lat] : [12.0, 45.6];
   map = new maplibregl.Map({
-    container: 'map',
-    style: 'https://tiles.openfreemap.org/styles/dark',
-    center, zoom: settings.depot ? 12 : 6,
-    attributionControl: { compact: true },
-    pitchWithRotate: false, dragRotate: false,
+    container: 'map', style: styleUrl(), center, zoom: settings.depot ? 12 : 6,
+    attributionControl: { compact: true }, pitchWithRotate: false, dragRotate: false,
   });
+  map._giroStyle = isDark() ? 'dark' : 'light';
   map.touchZoomRotate.disableRotation();
-  map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true, showAccuracyCircle: false }), 'top-left');
-  map.on('load', () => {
-    mapReady = true;
-    map.addSource('route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-    map.addLayer({ id: 'route-casing', type: 'line', source: 'route', paint: { 'line-color': '#0b1220', 'line-width': 7 }, layout: { 'line-join': 'round', 'line-cap': 'round' } });
-    map.addLayer({ id: 'route-line', type: 'line', source: 'route', paint: { 'line-color': '#3b82f6', 'line-width': 4 }, layout: { 'line-join': 'round', 'line-cap': 'round' } });
-    if (route?.line) map.getSource('route').setData(route.line);
-    renderMarkers(true);
-  });
+  geo = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true, showAccuracyCircle: false });
+  map.addControl(geo, 'top-left');
+  geo.on('trackuserlocationstart', () => $('#btn-locate').classList.add('active'));
+  geo.on('trackuserlocationend', () => $('#btn-locate').classList.remove('active'));
+  map.on('style.load', () => { addRouteLayers(); });
+  map.once('load', () => renderMarkers(true));
+  $('#btn-locate').onclick = () => geo.trigger();
+  $('#btn-fit').onclick = () => fitMap(true);
+}
+
+function makePin(cls, html) {
+  const el = document.createElement('div');
+  el.className = 'pin ' + cls;
+  el.innerHTML = html;
+  return el;
 }
 
 function renderMarkers(fit = false) {
@@ -218,40 +247,43 @@ function renderMarkers(fit = false) {
   markers = [];
   depotMarker?.remove();
   if (route?.start) {
-    const el = document.createElement('div');
-    el.className = 'pin depot';
-    el.innerHTML = '<span>🏠</span>';
-    depotMarker = new maplibregl.Marker({ element: el, anchor: 'bottom-left' }).setLngLat([route.start.lon, route.start.lat]).addTo(map);
+    depotMarker = new maplibregl.Marker({ element: makePin('depot', icon('house')) }).setLngLat([route.start.lon, route.start.lat]).addTo(map);
   }
   if (!route) return;
   const plan = computePlan();
-  const next = pending()[0];
+  const next = route.startedAt ? pending()[0] : null;
   // prima le completate, poi le altre (così quelle da fare stanno sopra)
-  const list = [...doneStops(), ...pending().reverse()];
-  for (const s of list) {
-    const el = document.createElement('div');
-    const cls = ['pin'];
+  for (const s of [...doneStops(), ...pending().reverse()]) {
+    const cls = [];
     if (isPickup(s)) cls.push('pickup');
     if (s.status === 'ok') cls.push('ok');
     if (s.status === 'fail') cls.push('fail');
-    if (plan.etas[s.id]?.late) cls.push('late');
+    if (s.status === 'pending' && plan.etas[s.id]?.late) cls.push('late');
     if (next && s.id === next.id) cls.push('next');
-    el.className = cls.join(' ');
-    el.innerHTML = `<span>${s.status === 'ok' ? '✓' : s.status === 'fail' ? '✕' : stopNumber(s)}</span>`;
+    const el = makePin(cls.join(' '), s.status === 'ok' ? icon('check') : s.status === 'fail' ? icon('xmark') : String(stopNumber(s)));
+    el.setAttribute('aria-label', `Fermata ${stopNumber(s)}: ${s.title}`);
     el.addEventListener('click', ev => { ev.stopPropagation(); openStop(s.id); });
-    markers.push(new maplibregl.Marker({ element: el, anchor: 'bottom-left' }).setLngLat([s.lon, s.lat]).addTo(map));
+    markers.push(new maplibregl.Marker({ element: el }).setLngLat([s.lon, s.lat]).addTo(map));
   }
   if (fit) fitMap();
 }
 
-function fitMap() {
+function mapPadding() {
+  const panel = $('#panel');
+  const vh = window.innerHeight;
+  const top = panel.getBoundingClientRect().top;
+  const bottom = Math.max(60, vh - top + 20);
+  return { top: 70, bottom: Math.min(bottom, vh - 160), left: 36, right: 72 };
+}
+
+function fitMap(animate = false) {
   if (!map || !route) return;
   const pts = [...route.stops, route.start].filter(Boolean);
   if (!pts.length) return;
   if (pts.length === 1) { map.jumpTo({ center: [pts[0].lon, pts[0].lat], zoom: 13 }); return; }
   const b = new maplibregl.LngLatBounds();
   pts.forEach(p => b.extend([p.lon, p.lat]));
-  map.fitBounds(b, { padding: 50, maxZoom: 15, duration: 0 });
+  map.fitBounds(b, { padding: mapPadding(), maxZoom: 15, duration: animate ? 500 : 0 });
 }
 
 async function drawLine() {
@@ -259,14 +291,76 @@ async function drawLine() {
   const list = pending();
   if (!list.length) { setLine(null); return; }
   const prev = doneStops().at(-1) || route.start;
-  const pts = [prev, ...list, route.end];
-  const line = await routeLine(pts);
+  const line = await routeLine([prev, ...list, route.end]);
   route.line = line;
   setLine(line);
   save();
 }
 function setLine(line) {
-  if (mapReady) map.getSource('route').setData(line || { type: 'FeatureCollection', features: [] });
+  const src = map?.getSource('route');
+  if (src) src.setData(line || { type: 'FeatureCollection', features: [] });
+}
+
+/* ============ Pannello a scatti sopra la mappa ============ */
+// tre altezze come in Mappe: basso (riassunto e prossima fermata), metà, alto
+let detent = 'low';
+function panelHeights() {
+  const vh = window.innerHeight;
+  const avail = vh - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tabs-h')) || 62) - 40 - safeTop();
+  const empty = !route?.stops.length ? $('#stop-list').offsetHeight : 0;
+  const head = $('#route-head').offsetHeight + $('#next-card').offsetHeight + empty + 26;
+  const low = Math.min(Math.max(head, 170), avail * 0.78);
+  return { low, mid: Math.max(low, avail * 0.6), high: avail - 8 };
+}
+function safeTop() {
+  const v = getComputedStyle(document.documentElement).getPropertyValue('--safe-t');
+  return parseFloat(v) || 0;
+}
+function setDetent(d, animate = true) {
+  detent = d;
+  const panel = $('#panel');
+  panel.classList.toggle('dragging', !animate);
+  panel.style.height = panelHeights()[d] + 'px';
+  panel.dataset.detent = d;
+  if (d === 'low') $('#panel-scroll').scrollTop = 0;
+}
+function initPanelDrag() {
+  const panel = $('#panel');
+  let startY = 0, startH = 0, dragging = false, moved = false;
+  const down = e => {
+    if (e.target.closest('button, a, input, textarea')) return;
+    dragging = true; moved = false;
+    startY = e.clientY; startH = panel.offsetHeight;
+    panel.classList.add('dragging');
+    panel.setPointerCapture?.(e.pointerId);
+  };
+  const move = e => {
+    if (!dragging) return;
+    const dy = startY - e.clientY;
+    if (Math.abs(dy) > 4) moved = true;
+    const h = panelHeights();
+    panel.style.height = Math.max(h.low * 0.6, Math.min(h.high, startH + dy)) + 'px';
+  };
+  const up = e => {
+    if (!dragging) return;
+    dragging = false;
+    panel.classList.remove('dragging');
+    const h = panelHeights();
+    const cur = panel.offsetHeight;
+    const v = startY - e.clientY;
+    if (!moved) { setDetent(detent === 'low' ? 'mid' : 'low'); return; }
+    // scatto verso la posizione più vicina, con un aiuto nella direzione del gesto
+    const target = cur + v * 0.3;
+    const best = Object.entries(h).sort((a, b) => Math.abs(a[1] - target) - Math.abs(b[1] - target))[0][0];
+    setDetent(best);
+  };
+  for (const el of [$('#grab-zone'), $('#route-head')]) {
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  }
+  window.addEventListener('resize', () => setDetent(detent, false));
 }
 
 /* ============ Rendering giro ============ */
@@ -277,33 +371,43 @@ function render() {
   const done = route.stops.filter(s => s.status !== 'pending').length;
   const plan = computePlan();
   const list = pending();
-  const est = route.matrix?.estimated;
-
-  let chips = '';
-  if (all) {
-    chips += `<span class="chip">${done}/${all} fatte</span>`;
-    if (list.length && plan.end != null) chips += `<span class="chip">Rientro ~${secToHHMM(plan.end)}</span>`;
-    if (list.length) chips += `<span class="chip">${fmtKm(plan.dist)} rimasti</span>`;
-    if (plan.lateCount) chips += `<span class="chip bad">${plan.lateCount} in ritardo</span>`;
-    if (route.dirty && list.length) chips += `<span class="chip warn">Da ricalcolare</span>`;
-    if (est) chips += `<span class="chip warn">Tempi stimati</span>`;
-  }
   const started = !!route.startedAt;
-  head.innerHTML = `
-    <div class="rh-top">
-      <div class="rh-title">${route.date === todayStr() ? 'Oggi' : dateLabel(route.date)}</div>
-      <div class="rh-sub">${route.finishedAt ? 'Giro terminato' : started ? 'Iniziato alle ' + secToHHMM(secOfDay(new Date(route.startedAt))) : all ? 'Non ancora iniziato' : ''}</div>
-    </div>
-    ${all ? `<div class="progress"><div style="width:${all ? done / all * 100 : 0}%"></div></div>` : ''}
-    <div class="chips">${chips}</div>`;
+  const finished = !!route.finishedAt;
 
-  // Azioni
-  let actions = `<button class="btn" id="a-add">＋ Aggiungi</button>`;
-  if (list.length) actions += `<button class="btn ${route.dirty || !route.optimizedAt ? 'primary' : ''}" id="a-opt">⚡ Ottimizza</button>`;
-  if (all && !started && list.length) actions += `<button class="btn ok" id="a-start">▶ Inizia</button>`;
-  if (started && !route.finishedAt) actions += `<button class="btn" id="a-finish">🏁 Termina</button>`;
-  if (route.finishedAt) actions = `<button class="btn primary" id="a-new">＋ Nuovo giro</button>`;
-  head.insertAdjacentHTML('beforeend', `<div class="actions" style="padding:10px 0 4px">${actions}</div>`);
+  const title = route.date === todayStr() ? 'Oggi' : dateLabel(route.date);
+  const sub = finished ? 'Giro terminato'
+    : started ? `Iniziato alle ${secToHHMM(secOfDay(new Date(route.startedAt)))}`
+    : all ? `${all} ${all === 1 ? 'fermata' : 'fermate'} · non ancora iniziato`
+    : (settings.depot ? 'Nessuna fermata' : 'Imposta la filiale per iniziare');
+  let line = '';
+  if (all) {
+    line += `<span><b>${done}</b> di ${all} fatte</span>`;
+    if (list.length && plan.end != null) line += `<span>rientro <b>${secToHHMM(plan.end)}</b></span>`;
+    if (list.length) line += `<span><b>${fmtKm(plan.dist)}</b> da fare</span>`;
+    if (plan.lateCount) line += `<span class="bad">${plan.lateCount} in ritardo</span>`;
+    if (route.dirty && list.length && route.optimizedAt) line += `<span class="warn">da ricalcolare</span>`;
+    if (route.matrix?.estimated) line += `<span class="warn">tempi stimati</span>`;
+  }
+  // durante il giro l'intestazione è compatta: la scheda "Prossima" deve stare tutta in vista
+  const live = started && !finished && list.length > 0;
+  let actions = '';
+  if (finished) actions = `<button class="btn filled" id="a-new">${icon('plus')}Nuovo giro</button>`;
+  else if (started && !list.length) actions = `<button class="btn green" id="a-finish">${icon('flag')}Termina il giro</button>`;
+  else if (!live) {
+    if (list.length) actions += `<button class="btn ${route.dirty || !route.optimizedAt ? 'filled' : 'tinted'}" id="a-opt">${icon('bolt')}Ottimizza</button>`;
+    if (all && !started && list.length) actions += `<button class="btn green" id="a-start">${icon('play')}Inizia</button>`;
+  }
+  head.innerHTML = `
+    <div class="rh">
+      <div class="rh-top">
+        <div style="flex:1;min-width:0"><div class="rh-title">${title}</div><div class="rh-sub">${sub}</div></div>
+        ${live ? `<button class="round-btn ${route.dirty ? '' : 'soft'}" id="a-opt" aria-label="Ricalcola il giro">${icon('bolt')}</button>` : ''}
+        ${finished ? '' : `<button class="round-btn" id="a-add" aria-label="Aggiungi fermata">${icon('plus')}</button>`}
+      </div>
+      ${all ? `<div class="progress" role="progressbar" aria-valuenow="${done}" aria-valuemax="${all}"><div style="width:${done / all * 100}%"></div></div>
+      <div class="stats-line">${line}</div>` : ''}
+    </div>
+    ${actions ? `<div class="actions">${actions}</div>` : ''}`;
   $('#a-add')?.addEventListener('click', () => openAdd());
   $('#a-opt')?.addEventListener('click', onOptimizeClick);
   $('#a-start')?.addEventListener('click', startRoute);
@@ -313,52 +417,65 @@ function render() {
   // Prossima fermata
   const next = list[0];
   const nc = $('#next-card');
-  if (next && started && !route.finishedAt) {
+  if (next && started && !finished) {
     const e = plan.etas[next.id];
+    const late = e?.late;
     nc.innerHTML = `
-      <div class="next">
-        <div class="lbl">Prossima · n° ${stopNumber(next)}</div>
-        <div class="addr">${esc(next.title)}</div>
-        <div class="meta">${esc(next.sub)}${e ? ` · arrivo ~${secToHHMM(e.t)}` : ''}${windowText(next) ? ' · ' + windowText(next) : ''}</div>
-        <div class="meta">${isPickup(next) ? '<span class="badge p">Ritiro</span>' : ''}${next.packages > 1 ? `<span class="badge">${next.packages} pacchi</span>` : ''}${e?.late ? '<span class="badge bad">in ritardo</span>' : ''}</div>
+      <div class="next ${isPickup(next) ? 'pickup' : ''} ${late ? 'late' : ''}">
+        <div class="next-top" id="next-open">
+          <div class="next-num">${stopNumber(next)}</div>
+          <div class="next-main">
+            <div class="next-addr">${esc(next.title)}</div>
+            <div class="next-sub">${esc(next.sub)}</div>
+          </div>
+          ${e ? `<div class="next-eta ${late ? 'late' : ''}"><div class="t">${secToHHMM(e.t)}</div><div class="l">${late ? 'in ritardo' : 'arrivo'}</div></div>` : ''}
+        </div>
+        ${tagsFor(next, true)}
         ${next.notes ? `<div class="note">${esc(next.notes)}</div>` : ''}
         <div class="thumbs" id="next-thumbs"></div>
-        <div class="row"><button class="btn primary big" id="n-nav">🧭 Naviga</button></div>
-        <div class="row">
-          <button class="btn ok big" id="n-ok">✓ ${isPickup(next) ? 'Ritirato' : 'Consegnato'}</button>
-          <button class="btn bad big" id="n-fail">✕ ${isPickup(next) ? 'Non ritirato' : 'Non consegn.'}</button>
+        <div class="next-actions">
+          <button class="btn filled big nav" id="n-nav">${icon('nav')}Naviga</button>
+          <button class="btn green big" id="n-ok">${icon('check')}${isPickup(next) ? 'Ritirato' : 'Consegnato'}</button>
+          <button class="btn red-t big" id="n-fail">${icon('xmark')}${isPickup(next) ? 'Non ritirato' : 'Non consegnato'}</button>
         </div>
       </div>`;
     fillThumbs($('#next-thumbs'), next);
     $('#n-nav').onclick = () => navigate(next);
     $('#n-ok').onclick = () => setStatus(next.id, 'ok');
     $('#n-fail').onclick = () => setStatus(next.id, 'fail');
-    nc.querySelector('.addr').onclick = () => openStop(next.id);
+    $('#next-open').onclick = () => openStop(next.id);
   } else nc.innerHTML = '';
 
   // Lista
   const sl = $('#stop-list');
   if (!all) {
-    sl.innerHTML = `<div class="empty"><div class="big">📦</div><p>Aggiungi le fermate di oggi e premi <b>Ottimizza</b> per creare il giro.</p>
-      ${!settings.depot ? '<p class="small">Prima imposta la tua filiale in <b>Impostazioni</b>.</p>' : ''}
-      <button class="btn" id="copy-prev">Copia fermate da un giro precedente</button></div>`;
-    $('#copy-prev').onclick = () => { showView('storico'); toast('Apri un giro e premi “Copia fermate”'); };
+    sl.innerHTML = `<div class="empty">
+      <div class="ill">${icon('box')}</div>
+      <h3>${settings.depot ? 'Prepara il giro di oggi' : 'Benvenuto in Giro'}</h3>
+      <p>${settings.depot ? 'Aggiungi le fermate con il tasto +, poi premi Ottimizza.' : 'Per prima cosa imposta la tua filiale: è il punto di partenza e di rientro.'}</p>
+      ${settings.depot ? `<button class="btn tinted" id="copy-prev">${icon('copy')}Copia da un giro precedente</button>`
+        : `<button class="btn filled" id="go-depot">${icon('house')}Imposta la filiale</button>`}</div>`;
+    $('#copy-prev')?.addEventListener('click', () => { showView('storico'); toast('Apri un giro e premi “Copia nel giro di oggi”'); });
+    $('#go-depot')?.addEventListener('click', () => openAdd('depot'));
   } else {
     let html = '';
-    const rest = started && !route.finishedAt ? list.slice(1) : list;
+    const rest = started && !finished ? list.slice(1) : list;
     if (rest.length) {
-      html += `<div class="list-title"><span>${started ? 'Dopo' : 'Fermate'} (${rest.length})</span></div>`;
-      html += rest.map(s => stopRow(s, plan)).join('');
+      html += `<div class="group-title"><span>${started && !finished ? 'Dopo' : 'Fermate'}</span><span>${rest.length}</span></div>`;
+      html += `<div class="group">${rest.map(s => stopRow(s, plan)).join('')}</div>`;
     }
     const d = doneStops().reverse();
     if (d.length) {
-      html += `<div class="list-title"><span>Completate (${d.length})</span></div>`;
-      html += d.map(s => stopRow(s, plan)).join('');
+      html += `<div class="group-title"><span>Completate</span><span>${d.length}</span></div>`;
+      html += `<div class="group">${d.map(s => stopRow(s, plan)).join('')}</div>`;
     }
+    if (live) html += `<div class="form" style="margin:18px 12px 0"><button class="link-row danger" id="a-finish2">${icon('flag')}<span>Termina il giro</span></button></div>`;
     sl.innerHTML = html;
-    sl.querySelectorAll('.stop').forEach(el => el.onclick = () => openStop(el.dataset.id));
+    sl.querySelectorAll('.row').forEach(el => el.onclick = () => openStop(el.dataset.id));
+    $('#a-finish2')?.addEventListener('click', finishRoute);
   }
   renderMarkers();
+  requestAnimationFrame(() => setDetent(detent));
 }
 
 function windowText(s) {
@@ -368,23 +485,32 @@ function windowText(s) {
   return '';
 }
 
+function tagsFor(s, big = false) {
+  const t = [
+    big && isPickup(s) ? `<span class="tag p">${icon('pickup')}Ritiro</span>` : '',
+    windowText(s) ? `<span class="tag w">${icon('clock')}${windowText(s)}</span>` : '',
+    s.packages > 1 ? `<span class="tag b">${icon('box')}${s.packages} pacchi</span>` : '',
+    s.pref === 0 ? '<span class="tag">Prima</span>' : s.pref === 2 ? '<span class="tag">Ultima</span>' : '',
+  ].join('');
+  return big ? (t ? `<div class="tags">${t}</div>` : '') : t;
+}
+
 function stopRow(s, plan) {
   const e = plan.etas[s.id];
-  const cls = ['stop', isPickup(s) ? 'pickup' : '', s.status === 'ok' ? 'ok' : '', s.status === 'fail' ? 'fail' : ''].join(' ');
-  const badges = [
-    isPickup(s) ? '<span class="badge p">Ritiro</span>' : '',
-    windowText(s) ? `<span class="badge w">${windowText(s)}</span>` : '',
-    s.pref === 0 ? '<span class="badge">Prima</span>' : s.pref === 2 ? '<span class="badge">Ultima</span>' : '',
-    s.photos?.length ? `<span class="badge">📷 ${s.photos.length}</span>` : '',
-    s.notes ? '<span class="badge">📝</span>' : '',
+  const done = s.status !== 'pending';
+  const cls = ['row', isPickup(s) ? 'pickup' : '', s.status === 'ok' ? 'ok' : '', s.status === 'fail' ? 'fail' : '', done ? 'done' : ''].join(' ');
+  const small = [
+    isPickup(s) ? '<span class="tag p">Ritiro</span>' : '',
+    windowText(s) ? `<span class="tag w">${windowText(s)}</span>` : '',
+    s.photos?.length ? `<span class="tag">${s.photos.length} foto</span>` : '',
   ].join('');
-  const right = s.status !== 'pending'
+  const right = done
     ? `<div class="eta">${secToHHMM(secOfDay(new Date(s.doneAt)))}<small>${statusText(s)}</small></div>`
     : e ? `<div class="eta ${e.late ? 'late' : ''}">${secToHHMM(e.t)}<small>${e.late ? 'ritardo' : 'arrivo'}</small></div>` : '';
-  return `<div class="${cls}" data-id="${s.id}">
-    <div class="num">${s.status === 'ok' ? '✓' : s.status === 'fail' ? '✕' : stopNumber(s)}</div>
-    <div class="body"><div class="t">${esc(s.title)}</div><div class="s">${badges}${esc(s.notes || s.sub)}</div></div>
-    ${right}</div>`;
+  return `<button class="${cls}" data-id="${s.id}">
+    <div class="n">${s.status === 'ok' ? icon('check') : s.status === 'fail' ? icon('xmark') : stopNumber(s)}</div>
+    <div class="body"><div class="t">${esc(s.title)}</div><div class="s">${small}<span>${esc(s.notes || s.sub)}</span></div></div>
+    ${right}</button>`;
 }
 
 /* ============ Azioni giro ============ */
@@ -410,7 +536,7 @@ async function startRoute() {
   route.startedAt = Date.now();
   await save();
   render();
-  toast('Buon giro! 🚚');
+  toast('Giro iniziato. Buon lavoro!');
 }
 
 async function finishRoute() {
@@ -489,7 +615,7 @@ function openAdd(mode = 'stop') {
   $('#add-input').value = '';
   $('#add-results').innerHTML = '';
   $('#add-hint').hidden = true;
-  $('#add-input').placeholder = mode === 'depot' ? 'Indirizzo della filiale…' : "Scrivi l'indirizzo…";
+  $('#add-input').placeholder = mode === 'depot' ? 'Indirizzo della filiale' : mode.startsWith('change:') ? 'Nuovo indirizzo' : 'Indirizzo della fermata';
   openSheet('#sheet-add');
   setTimeout(() => $('#add-input').focus(), 50);
 }
@@ -508,14 +634,14 @@ async function doSearch(q) {
   const near = settings.depot || route?.start;
   try {
     const res = await search(q, near);
-    if (!res.length) { $('#add-results').innerHTML = `<div class="empty small">Nessun risultato. Prova a scrivere via, numero e paese, oppure usa <b>Mappa</b>.</div>`; return; }
-    $('#add-results').innerHTML = res.map((r, i) => `<button class="result" data-i="${i}">
+    if (!res.length) { $('#add-results').innerHTML = `<div class="empty small"><p>Nessun risultato. Prova con via, numero e paese, oppure usa Mappa.</p></div>`; return; }
+    $('#add-results').innerHTML = '<div class="group">' + res.map((r, i) => `<button class="result" data-i="${i}">
       <div class="t">${esc(r.title)}</div><div class="s">${esc(r.sub)}</div>
-      ${!r.exact ? '<div class="warn">Senza numero civico: controlla il punto sulla mappa</div>' : ''}</button>`).join('');
+      ${!r.exact ? '<div class="w">Senza numero civico: controlla il punto sulla mappa</div>' : ''}</button>`).join('') + '</div>';
     $('#add-results').querySelectorAll('.result').forEach(b => b.onclick = () => pickResult(res[+b.dataset.i]));
   } catch (e) {
     if (e.name === 'AbortError') return;
-    $('#add-results').innerHTML = `<div class="empty small">Ricerca non disponibile (${esc(e.message)}). Controlla la connessione o usa <b>Mappa</b>.</div>`;
+    $('#add-results').innerHTML = `<div class="empty small"><p>La ricerca non risponde (${esc(e.message)}). Riprova tra poco o usa Mappa.</p></div>`;
   }
 }
 
@@ -548,18 +674,18 @@ async function pickResult(r) {
   render();
   // resta nel foglio per aggiungere velocemente la prossima
   $('#add-input').value = '';
-  $('#add-results').innerHTML = `<div class="hint">✓ Aggiunta: <b>${esc(s.title)}</b> · <a href="#" id="edit-last" style="color:#93c5fd">dettagli, orario, foto</a></div>`;
+  $('#add-results').innerHTML = `<div class="hint">Aggiunta <b>${esc(s.title)}</b>. <a href="#" id="edit-last">Orario, note e foto</a></div>`;
   $('#edit-last').onclick = ev => { ev.preventDefault(); openStop(s.id); };
   $('#add-input').focus();
 }
 
 $('#add-voice').onclick = () => {
   $('#add-input').focus();
-  showHint('Tocca il <b>microfono 🎙️</b> in basso a destra della tastiera e detta l\'indirizzo (es. “via Roma 5 Castelfranco”).');
+  showHint('Tocca il <b>microfono</b> in basso a destra della tastiera e detta l\'indirizzo, per esempio “via Roma 5 Castelfranco”.');
 };
 $('#add-scan').onclick = () => {
   $('#add-input').focus();
-  showHint('Tieni premuto nel campo di testo e scegli <b>“Scansiona testo”</b> (o l\'icona 📷 sulla tastiera): inquadra l\'indirizzo sull\'etichetta e tocca <b>Inserisci</b>.');
+  showHint('Tocca il campo di ricerca, poi <b>Scansiona testo</b> sopra la tastiera: inquadra l\'indirizzo sull\'etichetta e tocca <b>Inserisci</b>.');
 };
 $('#add-map').onclick = () => startPick(addMode);
 
@@ -571,12 +697,12 @@ function startPick(mode) {
   pickMode = mode;
   closeSheets();
   showView('giro');
-  $('#view-giro').classList.add('picking');
+  document.body.classList.add('picking');
   $('#pick-ui').hidden = false;
   setTimeout(() => map.resize(), 50);
 }
 function endPick() {
-  $('#view-giro').classList.remove('picking');
+  document.body.classList.remove('picking');
   $('#pick-ui').hidden = true;
   setTimeout(() => map.resize(), 50);
 }
@@ -605,54 +731,55 @@ function renderStop() {
   const body = $('#stop-body');
   const plan = computePlan();
   const e = plan.etas[s.id];
-  const seg = (name, opts, val) => `<div class="seg" data-f="${name}">${opts.map(([v, l]) => `<button data-v="${v}" class="${String(val) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  const seg = (name, opts, val) => `<div class="segmented" data-f="${name}">${opts.map(([v, l]) => `<button data-v="${v}" class="${String(val) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  const pending = s.status === 'pending';
   body.innerHTML = `
     <div class="sd-head">
-      <div class="muted small">N° ${stopNumber(s)} · ${statusText(s)}${e ? ` · arrivo ~${secToHHMM(e.t)}` : ''}</div>
       <div class="sd-addr">${esc(s.title)}</div>
       <div class="sd-sub">${esc(s.sub)}</div>
+      <div class="tags"><span class="tag ${s.status === 'ok' ? 'ok' : s.status === 'fail' ? 'bad' : 'b'}">N° ${stopNumber(s)} · ${statusText(s)}${!pending && s.doneAt ? ` alle ${secToHHMM(secOfDay(new Date(s.doneAt)))}` : ''}</span>${pending && e ? `<span class="tag ${e.late ? 'bad' : ''}">${icon('clock')}arrivo ${secToHHMM(e.t)}</span>` : ''}${isPickup(s) ? `<span class="tag p">Ritiro</span>` : ''}</div>
     </div>
-    <div class="sd-status">
-      ${s.status === 'pending' ? `
-        <button class="btn ok" data-st="ok">✓ ${isPickup(s) ? 'Ritirato' : 'Consegnato'}</button>
-        <button class="btn bad" data-st="fail">✕ ${isPickup(s) ? 'Non ritirato' : 'Non consegnato'}</button>`
-      : `<button class="btn" data-st="pending">↺ Rimetti da fare</button>`}
+    <div class="sd-actions">
+      ${pending ? `
+        <button class="btn filled big full" id="sd-nav">${icon('nav')}Naviga</button>
+        <button class="btn green" data-st="ok">${icon('check')}${isPickup(s) ? 'Ritirato' : 'Consegnato'}</button>
+        <button class="btn red-t" data-st="fail">${icon('xmark')}${isPickup(s) ? 'Non ritirato' : 'Non consegnato'}</button>
+        <button class="btn tinted full" id="sd-restart">${icon('restart')}Ricomincia il giro da qui</button>`
+      : `<button class="btn tinted full" data-st="pending">${icon('restart')}Rimetti da fare</button>`}
     </div>
-    ${s.status === 'pending' ? `<div class="sd-status">
-      <button class="btn primary" id="sd-nav">🧭 Naviga</button>
-      <button class="btn" id="sd-restart">⤴ Ricomincia da qui</button></div>` : ''}
-    <div class="field col">
-      <label for="sd-notes">Note</label>
-      <textarea id="sd-notes" class="input" placeholder="Es. ritiro cartaceo, pacco pesante, entrare dalla stradina a destra…">${esc(s.notes)}</textarea>
-    </div>
-    <div class="field col">
-      <div class="lab">Foto (${s.photos.length})</div>
+    <div class="form"><div class="f col">
+      <textarea id="sd-notes" placeholder="Note: ritiro cartaceo, pacco pesante, entrare dalla stradina…" aria-label="Note">${esc(s.notes)}</textarea>
+    </div></div>
+    <div class="form"><div class="f col">
+      <div class="lab">Foto${s.photos.length ? ` · ${s.photos.length}` : ''}</div>
       <div class="photos" id="sd-photos"></div>
+    </div></div>
+    <div class="form">
+      <div class="f"><div class="lab">Tipo</div>${seg('type', [['delivery', 'Consegna'], ['pickup', 'Ritiro']], s.type)}</div>
+      <div class="f"><div class="lab">Pacchi</div>
+        <div class="stepper"><span>${s.packages}</span><div class="sb"><button data-pk="-1" aria-label="Meno">−</button><button data-pk="1" aria-label="Più">+</button></div></div></div>
+      <div class="f"><div class="lab">Ordine</div>${seg('pref', [[0, 'Prima'], [1, 'Auto'], [2, 'Ultima']], s.pref)}</div>
+      <div class="f"><div class="lab">Sosta</div>
+        <div class="stepper"><span>${s.service} min</span><div class="sb"><button data-sv="-1" aria-label="Meno">−</button><button data-sv="1" aria-label="Più">+</button></div></div></div>
     </div>
-    <div class="field"><div class="lab">Tipo</div>${seg('type', [['delivery', 'Consegna'], ['pickup', 'Ritiro']], s.type)}</div>
-    <div class="field"><div class="lab">Pacchi</div>
-      <div class="stepper"><button data-pk="-1">−</button><span>${s.packages}</span><button data-pk="1">+</button></div></div>
-    <div class="field col">
-      <div class="lab">Orario di arrivo</div>
-      <div class="times" style="margin-top:8px">
-        <span class="muted">dalle</span><input type="time" id="sd-from" value="${esc(s.from)}">
-        <span class="muted">alle</span><input type="time" id="sd-to" value="${esc(s.to)}">
-      </div>
-      <div class="muted small" style="margin-top:6px">Lascia vuoto per “qualsiasi orario”. Solo “alle” = entro quell'ora (es. chiusura negozio).</div>
+    <div class="group-title" style="padding-left:32px"><span>Orario di arrivo</span></div>
+    <div class="form" style="margin-top:0">
+      <div class="f"><div class="lab">Dalle</div><div class="times"><input type="time" id="sd-from" value="${esc(s.from)}" aria-label="Dalle"></div></div>
+      <div class="f"><div class="lab">Alle</div><div class="times"><input type="time" id="sd-to" value="${esc(s.to)}" aria-label="Alle"></div></div>
     </div>
-    <div class="field"><div class="lab">Ordine</div>${seg('pref', [[0, 'Prima'], [1, 'Automatico'], [2, 'Ultima']], s.pref)}</div>
-    <div class="field"><div class="lab">Tempo di sosta</div>
-      <div class="stepper"><button data-sv="-1">−</button><span>${s.service} min</span><button data-sv="1">+</button></div></div>
-    <button class="link-row" id="sd-change">Cambia indirizzo <span>›</span></button>
-    <button class="link-row" id="sd-dup">Duplica fermata <span>›</span></button>
-    <button class="link-row danger" id="sd-del">Rimuovi fermata <span>›</span></button>
+    <div class="form-foot">Vuoto = qualsiasi orario. Solo “Alle” = entro quell'ora, per esempio la chiusura del negozio.</div>
+    <div class="form">
+      <button class="link-row" id="sd-change">${icon('pin')}<span>Cambia indirizzo</span></button>
+      <button class="link-row" id="sd-dup">${icon('copy')}<span>Duplica fermata</span></button>
+      <button class="link-row danger" id="sd-del">${icon('trash')}<span>Rimuovi fermata</span></button>
+    </div>
   `;
   body.querySelectorAll('[data-st]').forEach(b => b.onclick = () => setStatus(s.id, b.dataset.st));
   $('#sd-nav')?.addEventListener('click', () => navigate(s));
   $('#sd-restart')?.addEventListener('click', async () => { closeSheets(); await optimizeRoute({ fromStop: s.id }); });
   const notes = $('#sd-notes');
   notes.onchange = notes.onblur = async () => { if (s.notes !== notes.value) { s.notes = notes.value; await save(); render(); } };
-  body.querySelectorAll('.seg').forEach(g => g.querySelectorAll('button').forEach(b => b.onclick = async () => {
+  body.querySelectorAll('.segmented').forEach(g => g.querySelectorAll('button').forEach(b => b.onclick = async () => {
     const f = g.dataset.f;
     s[f] = f === 'pref' ? +b.dataset.v : b.dataset.v;
     if (f === 'pref') route.dirty = true;
@@ -711,7 +838,7 @@ async function renderPhotos(s) {
     el.appendChild(img);
   }
   const add = document.createElement('button');
-  add.className = 'add-photo'; add.textContent = '＋'; add.setAttribute('aria-label', 'Aggiungi foto');
+  add.className = 'add-photo'; add.innerHTML = icon('camera'); add.setAttribute('aria-label', 'Aggiungi foto');
   add.onclick = () => $('#photo-input').click();
   el.appendChild(add);
 }
@@ -784,13 +911,12 @@ document.querySelectorAll('[data-close]').forEach(b => b.onclick = closeSheets);
 function showView(name) {
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.view === name));
-  if (name === 'giro') setTimeout(() => map?.resize(), 30);
+  if (name === 'giro') setTimeout(() => { map?.resize(); setDetent(detent, false); }, 30);
   if (name === 'storico') renderHistory();
   if (name === 'stats') renderStats();
   if (name === 'settings') renderSettings();
 }
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => showView(b.dataset.view));
-$('#btn-map-size').onclick = () => { $('#view-giro').classList.toggle('map-big'); setTimeout(() => map.resize(), 300); };
 
 /* ============ Storico ============ */
 async function pastRoutes() {
@@ -798,22 +924,36 @@ async function pastRoutes() {
   return all.filter(r => r.stops.length).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
 }
 
+const MON3 = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+function histRow(r) {
+  const sm = r.summary || summarizeLoose(r);
+  const d = new Date(r.date + 'T12:00');
+  const bits = [`${sm.ok} fatte`];
+  if (sm.km) bits.push(`${sm.km.toFixed(0)} km`);
+  if (sm.durationSec > 1800) bits.push(fmtDur(sm.durationSec));
+  return `<button class="row" data-id="${r.id}">
+    <div class="day"><small>${DAYS[d.getDay()].slice(0, 3)}</small><b>${d.getDate()}</b></div>
+    <div class="body"><div class="t">${sm.stops} fermate${r.id === route?.id && !r.finishedAt ? ' · in corso' : ''}</div>
+    <div class="s"><span>${bits.join(' · ')}</span></div></div>
+    ${sm.fail ? `<span class="tag bad">${sm.fail}</span>` : ''}${icon('chevron', 'chev')}</button>`;
+}
+
 async function renderHistory() {
   const list = await pastRoutes();
   const el = $('#hist-list');
-  if (!list.length) { el.innerHTML = '<div class="empty">Ancora nessun giro salvato.</div>'; return; }
-  let html = '', curMonth = '';
-  for (const r of list) {
-    const m = r.date.slice(0, 7);
-    if (m !== curMonth) { curMonth = m; const [y, mm] = m.split('-'); html += `<div class="month">${MONTHS[+mm - 1]} ${y}</div>`; }
-    const sm = r.summary || summarizeLoose(r);
-    html += `<button class="card hist-item" data-id="${r.id}">
-      <div><div class="d">${dateLabel(r.date)}${r.id === route?.id ? ' · in corso' : ''}</div>
-      <div class="m">${sm.ok}/${sm.stops} fatte${sm.fail ? ` · ${sm.fail} non riuscite` : ''}${sm.km ? ` · ${sm.km.toFixed(0)} km` : ''}${sm.durationSec ? ` · ${fmtDur(sm.durationSec)}` : ''}</div></div>
-      <span class="muted">›</span></button>`;
+  if (!list.length) {
+    el.innerHTML = `<div class="empty"><div class="ill">${icon('clock')}</div><h3>Nessun giro salvato</h3><p>Quando termini un giro lo trovi qui, con tutte le fermate, le note e le foto.</p></div>`;
+    return;
+  }
+  const byMonth = new Map();
+  for (const r of list) { const m = r.date.slice(0, 7); if (!byMonth.has(m)) byMonth.set(m, []); byMonth.get(m).push(r); }
+  let html = '';
+  for (const [m, rs] of byMonth) {
+    const [y, mm] = m.split('-');
+    html += `<div class="sec">${MONTHS[+mm - 1]} ${y}</div><div class="group hist">${rs.map(histRow).join('')}</div>`;
   }
   el.innerHTML = html;
-  el.querySelectorAll('.hist-item').forEach(b => b.onclick = () => openRoute(b.dataset.id));
+  el.querySelectorAll('.row').forEach(b => b.onclick = () => openRoute(b.dataset.id));
 }
 
 function summarizeLoose(r) {
@@ -835,13 +975,14 @@ async function histSearch(q) {
   for (const r of list) for (const s of r.stops) {
     if ((s.title + ' ' + s.sub + ' ' + (s.notes || '')).toLowerCase().includes(q)) hits.push({ r, s });
   }
-  el.innerHTML = hits.length ? `<div class="month">${hits.length} risultati</div>` + hits.slice(0, 200).map(({ r, s }) => `
-    <button class="card hist-item" data-id="${r.id}">
-      <div><div class="d">${esc(s.title)}</div>
-      <div class="m">${dateLabel(r.date)} ${r.date.slice(0, 4)} · ${statusText(s)}${s.doneAt ? ' alle ' + secToHHMM(secOfDay(new Date(s.doneAt))) : ''}</div>
-      ${s.notes ? `<div class="m">📝 ${esc(s.notes)}</div>` : ''}</div><span class="muted">›</span></button>`).join('')
-    : '<div class="empty">Nessun risultato</div>';
-  el.querySelectorAll('.hist-item').forEach(b => b.onclick = () => openRoute(b.dataset.id));
+  el.innerHTML = hits.length ? `<div class="sec">${hits.length === 1 ? '1 risultato' : hits.length + ' risultati'}</div><div class="group">` + hits.slice(0, 200).map(({ r, s }) => `
+    <button class="row ${s.status === 'ok' ? 'ok' : s.status === 'fail' ? 'fail' : ''}" data-id="${r.id}">
+      <div class="n">${s.status === 'ok' ? icon('check') : s.status === 'fail' ? icon('xmark') : icon('pin')}</div>
+      <div class="body"><div class="t">${esc(s.title)}</div>
+      <div class="s"><span>${dateLabel(r.date)} ${r.date.slice(0, 4)} · ${statusText(s)}${s.doneAt ? ' alle ' + secToHHMM(secOfDay(new Date(s.doneAt))) : ''}</span></div>
+      ${s.notes ? `<div class="s"><span>${esc(s.notes)}</span></div>` : ''}</div>${icon('chevron', 'chev')}</button>`).join('') + '</div>'
+    : `<div class="empty"><p>Nessuna fermata trovata per “${esc(q)}”.</p></div>`;
+  el.querySelectorAll('.row').forEach(b => b.onclick = () => openRoute(b.dataset.id));
 }
 
 async function openRoute(id) {
@@ -852,17 +993,17 @@ async function openRoute(id) {
   $('#route-body').innerHTML = `
     <div class="sd-head">
       <div class="sd-addr">${dateLabel(r.date)} ${r.date.slice(0, 4)}</div>
-      <div class="sd-sub">${r.startedAt ? `${secToHHMM(secOfDay(new Date(r.startedAt)))} – ${r.finishedAt ? secToHHMM(secOfDay(new Date(r.finishedAt))) : '…'} · ` : ''}${sm.ok}/${sm.stops} fatte${sm.km ? ` · ${sm.km.toFixed(1)} km` : ''}</div>
+      <div class="sd-sub">${r.startedAt ? `${secToHHMM(secOfDay(new Date(r.startedAt)))}–${r.finishedAt ? secToHHMM(secOfDay(new Date(r.finishedAt))) : 'in corso'} · ` : ''}${sm.ok} di ${sm.stops} fatte${sm.fail ? ` · ${sm.fail} non riuscite` : ''}${sm.km ? ` · ${sm.km.toFixed(1)} km` : ''}</div>
     </div>
-    <div class="sd-status">
-      ${r.id !== route?.id ? '<button class="btn" id="rt-copy">Copia fermate nel giro di oggi</button>' : ''}
-      ${r.id !== route?.id ? '<button class="btn danger" id="rt-del">Elimina</button>' : ''}
-    </div>
-    ${byOrder.map((s, i) => `<div class="stop ${s.type === 'pickup' ? 'pickup' : ''} ${s.status === 'ok' ? 'ok' : ''} ${s.status === 'fail' ? 'fail' : ''}" data-id="${s.id}">
-      <div class="num">${i + 1}</div>
-      <div class="body"><div class="t">${esc(s.title)}</div><div class="s">${statusText(s)}${s.doneAt ? ' alle ' + secToHHMM(secOfDay(new Date(s.doneAt))) : ''} · ${esc(s.sub)}</div>
-      ${s.notes ? `<div class="s">📝 ${esc(s.notes)}</div>` : ''}
-      <div class="thumbs" data-thumbs="${s.id}"></div></div></div>`).join('')}`;
+    ${r.id !== route?.id ? `<div class="sd-actions">
+      <button class="btn tinted full" id="rt-copy">${icon('copy')}Copia nel giro di oggi</button></div>` : ''}
+    <div class="group-title" style="padding-left:32px"><span>Fermate in ordine di consegna</span></div>
+    <div class="group" style="margin:0 16px">${byOrder.map((s, i) => `<div class="row ${s.type === 'pickup' ? 'pickup' : ''} ${s.status === 'ok' ? 'ok' : ''} ${s.status === 'fail' ? 'fail' : ''}" style="cursor:default">
+      <div class="n">${s.status === 'pending' ? i + 1 : s.status === 'ok' ? icon('check') : icon('xmark')}</div>
+      <div class="body"><div class="t">${esc(s.title)}</div><div class="s"><span>${statusText(s)}${s.doneAt ? ' alle ' + secToHHMM(secOfDay(new Date(s.doneAt))) : ''} · ${esc(s.sub)}</span></div>
+      ${s.notes ? `<div class="note" style="font-size:14px;padding:6px 10px;margin-top:6px">${esc(s.notes)}</div>` : ''}
+      <div class="thumbs" data-thumbs="${s.id}"></div></div></div>`).join('')}</div>
+    ${r.id !== route?.id ? `<div class="form"><button class="link-row danger" id="rt-del">${icon('trash')}<span>Elimina questo giro</span></button></div>` : ''}`;
   openSheet('#sheet-route');
   for (const s of r.stops) {
     const el = document.querySelector(`[data-thumbs="${s.id}"]`);
@@ -903,6 +1044,10 @@ function weekStart(d) { const x = new Date(d); const day = (x.getDay() + 6) % 7;
 
 async function renderStats() {
   const routes = (await pastRoutes()).map(r => ({ r, sm: r.summary || (r.id === route?.id ? summarize(r) : summarizeLoose(r)) }));
+  if (!routes.length) {
+    $('#stats-body').innerHTML = `<div class="empty"><div class="ill">${icon('chart')}</div><h3>Ancora nessun dato</h3><p>Dopo il primo giro terminato trovi qui fermate, chilometri e medie per settimana, mese e anno.</p></div>`;
+    return;
+  }
   const now = new Date();
   let from;
   if (statsPeriod === 'week') from = weekStart(now);
@@ -921,16 +1066,22 @@ async function renderStats() {
   const avg = (v, d = 0) => days ? (v / days).toFixed(d) : '–';
   const label = { week: 'questa settimana', month: 'questo mese', year: "quest'anno", all: 'in totale' }[statsPeriod];
 
-  let html = `<div class="muted small" style="margin-bottom:8px">Dati ${label} · ${days} giorni lavorati</div>
+  const metric = (l, v, sub = '') => `<div class="row" style="cursor:default"><div class="body"><div class="t" style="font-weight:500">${l}</div></div>
+    <div class="eta" style="font-size:17px">${v}${sub ? `<small>${sub}</small>` : ''}</div></div>`;
+  let html = `
     <div class="kpis">
-      <div class="kpi"><div class="v">${stops}</div><div class="l">fermate</div></div>
-      <div class="kpi"><div class="v">${avg(stops)}</div><div class="l">fermate al giorno</div></div>
-      <div class="kpi"><div class="v">${km.toFixed(0)}</div><div class="l">km</div></div>
-      <div class="kpi"><div class="v">${avg(km)}</div><div class="l">km al giorno</div></div>
-      <div class="kpi"><div class="v">${stops ? Math.round(ok / stops * 100) : 0}%</div><div class="l">riuscite (${ok})</div></div>
-      <div class="kpi"><div class="v">${durDays.length ? fmtDur(dur / durDays.length) : '–'}</div><div class="l">durata media giro</div></div>
-      <div class="kpi"><div class="v">${pk}</div><div class="l">ritiri</div></div>
-      <div class="kpi"><div class="v">${dur ? (durStops / (dur / 3600)).toFixed(1) : '–'}</div><div class="l">fermate all'ora</div></div>
+      <div class="kpi accent"><div class="l">Fermate</div><div class="v">${stops}</div></div>
+      <div class="kpi"><div class="l">Chilometri</div><div class="v">${km.toFixed(0)}<small>km</small></div></div>
+    </div>
+    <div class="sec">Medie ${label}</div>
+    <div class="group">
+      ${metric('Giorni lavorati', days)}
+      ${metric('Fermate al giorno', avg(stops))}
+      ${metric('Km al giorno', avg(km))}
+      ${metric('Riuscite', stops ? Math.round(ok / stops * 100) + '%' : '–', `${ok} di ${stops}`)}
+      ${metric('Ritiri', pk)}
+      ${metric('Durata media del giro', durDays.length ? fmtDur(dur / durDays.length) : '–')}
+      ${metric("Fermate all'ora", dur ? (durStops / (dur / 3600)).toFixed(1) : '–')}
     </div>`;
 
   // Grafico: fermate per giorno (settimana/mese), per settimana (anno), per mese (sempre)
@@ -952,22 +1103,22 @@ async function renderStats() {
   for (const x of sel) { const k = keyOf(x.r); const b = buckets.get(k) || { stops: 0, km: 0 }; b.stops += x.sm.stops; b.km += x.sm.km || 0; buckets.set(k, b); }
   const max = Math.max(1, ...order.map(k => buckets.get(k)?.stops || 0));
   if (order.length) {
-    html += `<div class="section-title">Fermate ${statsPeriod === 'year' ? 'per settimana' : statsPeriod === 'all' ? 'per mese' : 'per giorno'}</div>
-      <div class="card"><div class="bars">${order.map((k, i) => {
+    html += `<div class="sec">Fermate ${statsPeriod === 'year' ? 'per settimana' : statsPeriod === 'all' ? 'per mese' : 'per giorno'}</div>
+      <div class="chart"><div class="bars">${order.map((k, i) => {
         const v = buckets.get(k)?.stops || 0;
         const showLbl = order.length <= 12 || i % Math.ceil(order.length / 10) === 0;
-        return `<div class="b"><em>${v && order.length <= 16 ? v : ''}</em><i style="height:${v / max * 100}%"></i><span>${showLbl ? labelOf(k) : ''}</span></div>`;
+        return `<div class="b ${v ? '' : 'zero'}"><em>${v && order.length <= 16 ? v : ''}</em><i style="height:${v / max * 100}%"></i><span>${showLbl ? labelOf(k) : ''}</span></div>`;
       }).join('')}</div></div>`;
   }
   // Riepilogo mensile (tabella) per rispondere ai responsabili
   const months = new Map();
   for (const x of routes) { const k = x.r.date.slice(0, 7); const b = months.get(k) || { days: 0, stops: 0, km: 0, ok: 0 }; b.days++; b.stops += x.sm.stops; b.km += x.sm.km || 0; b.ok += x.sm.ok; months.set(k, b); }
   if (months.size) {
-    html += `<div class="section-title">Riepilogo mensile</div><div class="card">` +
+    html += `<div class="sec">Riepilogo mensile</div><div class="group">` +
       [...months.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([k, b]) => `
-        <div class="set-row"><div><div class="l">${MONTHS[+k.slice(5) - 1]} ${k.slice(0, 4)}</div>
-        <div class="d">${b.days} giorni · media ${(b.stops / b.days).toFixed(0)} fermate e ${(b.km / b.days).toFixed(0)} km al giorno</div></div>
-        <div style="text-align:right"><b>${b.stops}</b><div class="d">${b.km.toFixed(0)} km</div></div></div>`).join('') + '</div>';
+        <div class="row month-row" style="cursor:default"><div class="body"><div class="t">${MONTHS[+k.slice(5) - 1]} ${k.slice(0, 4)}</div>
+        <div class="s"><span>${b.days} giorni · ${(b.stops / b.days).toFixed(0)} fermate e ${(b.km / b.days).toFixed(0)} km al giorno</span></div></div>
+        <div class="r"><b>${b.stops}</b><small>${b.km.toFixed(0)} km</small></div></div>`).join('') + '</div>';
   }
   $('#stats-body').innerHTML = html;
 }
@@ -975,39 +1126,42 @@ async function renderStats() {
 /* ============ Impostazioni ============ */
 async function renderSettings() {
   const u = await usage();
-  const navOpts = [['apple', 'Mappe Apple'], ['google', 'Google Maps'], ['waze', 'Waze']];
+  const seg = (id, opts, val) => `<div class="segmented wide" id="${id}" style="margin:0">${opts.map(([v, l]) => `<button data-v="${v}" class="${val === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   $('#settings-body').innerHTML = `
-    <div class="section-title">Filiale (partenza e rientro)</div>
-    <div class="card">
-      ${settings.depot ? `<div class="l"><b>${esc(settings.depot.title)}</b></div><div class="muted small">${esc(settings.depot.sub)}</div>` : '<div class="muted">Non impostata</div>'}
-      <div style="margin-top:10px"><button class="btn small" id="set-depot">${settings.depot ? 'Cambia' : 'Imposta'} filiale</button></div>
+    <div class="sec">Filiale · partenza e rientro</div>
+    <div class="group">
+      <button class="row" id="set-depot">
+        <div class="n" style="background:var(--fill2);color:var(--label)">${icon('house')}</div>
+        <div class="body"><div class="t">${settings.depot ? esc(settings.depot.title) : 'Imposta la filiale'}</div>
+        <div class="s"><span>${settings.depot ? esc(settings.depot.sub) : 'Necessaria per calcolare il giro'}</span></div></div>${icon('chevron', 'chev')}</button>
     </div>
-    <div class="section-title">Navigatore</div>
-    <div class="seg" id="set-nav" style="display:flex">${navOpts.map(([v, l]) => `<button style="flex:1" data-v="${v}" class="${settings.navApp === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div class="muted small" style="margin-top:6px">Il tasto “Naviga” apre questa app sulla prossima fermata.</div>
-    <div class="section-title">Sosta standard per fermata</div>
-    <div class="stepper"><button id="sv-m">−</button><span>${settings.service} min</span><button id="sv-p">+</button></div>
-    <div class="section-title">Dati e backup</div>
-    <div class="card">
-      <div class="muted small">I dati restano solo su questo telefono${u ? ` (${(u.usage / 1048576).toFixed(1)} MB usati)` : ''}. Fai un backup ogni tanto e salvalo su File o iCloud Drive.</div>
-      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-        <button class="btn small" id="bk-export">Esporta backup</button>
-        <button class="btn small" id="bk-export-ph">Backup con foto</button>
-        <button class="btn small" id="bk-import">Importa backup</button>
-      </div>
+    <div class="sec">Navigatore per “Naviga”</div>
+    ${seg('set-nav', [['apple', 'Mappe'], ['google', 'Google Maps'], ['waze', 'Waze']], settings.navApp)}
+    <div class="sec">Aspetto</div>
+    ${seg('set-theme', [['auto', 'Automatico'], ['light', 'Chiaro'], ['dark', 'Scuro']], settings.theme)}
+    <div class="sec">Fermate</div>
+    <div class="group">
+      <div class="row" style="cursor:default"><div class="body"><div class="t" style="font-weight:500">Sosta standard</div></div>
+        <div class="stepper"><span>${settings.service} min</span><div class="sb"><button id="sv-m" aria-label="Meno">−</button><button id="sv-p" aria-label="Più">+</button></div></div></div>
     </div>
-    <div class="section-title">Informazioni</div>
-    <div class="muted small">Giro · mappe © OpenStreetMap, OpenFreeMap · percorsi OSRM · indirizzi Photon (komoot).</div>
+    <div class="sec">Dati e backup</div>
+    <div class="group">
+      <button class="link-row" id="bk-export">${icon('share')}<span>Esporta backup</span></button>
+      <button class="link-row" id="bk-export-ph">${icon('photo')}<span>Esporta backup con foto</span></button>
+      <button class="link-row" id="bk-import">${icon('download')}<span>Importa backup</span></button>
+    </div>
+    <p class="small muted" style="margin:8px 4px 0">I dati restano solo su questo iPhone${u ? ` (${(u.usage / 1048576).toFixed(1)} MB)` : ''}. Ogni tanto esporta un backup e salvalo in File o su iCloud Drive.</p>
+    <p class="small muted" style="margin:22px 4px 0">Giro · mappe © OpenStreetMap, OpenFreeMap · percorsi OSRM · indirizzi Photon (komoot)</p>
   `;
   $('#set-depot').onclick = () => openAdd('depot');
   $('#set-nav').querySelectorAll('button').forEach(b => b.onclick = async () => { settings.navApp = b.dataset.v; await db.set('settings', settings); renderSettings(); });
+  $('#set-theme').querySelectorAll('button').forEach(b => b.onclick = async () => { settings.theme = b.dataset.v; await db.set('settings', settings); applyTheme(); renderSettings(); });
   $('#sv-m').onclick = async () => { settings.service = Math.max(0, settings.service - 1); await db.set('settings', settings); renderSettings(); };
   $('#sv-p').onclick = async () => { settings.service += 1; await db.set('settings', settings); renderSettings(); };
   $('#bk-export').onclick = () => exportBackup(false);
   $('#bk-export-ph').onclick = () => exportBackup(true);
   $('#bk-import').onclick = () => $('#import-input').click();
 }
-
 const blobToDataUrl = b => new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(b); });
 async function exportBackup(withPhotos) {
   busy('Preparo il backup…');
@@ -1046,10 +1200,12 @@ async function boot() {
   route = curId ? await db.getRoute(curId) : null;
   if (!route) { route = newRoute(); await db.set('currentRoute', route.id); await save(); }
   if (!route.start && settings.depot) { route.start = route.end = settings.depot; await save(); }
+  document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
+  applyTheme();
   initMap();
+  initPanelDrag();
   render();
   persist();
-  if (!settings.depot) { showView('settings'); toast('Benvenuto! Imposta prima la tua filiale.', null, 5000); }
   // aggiorna gli orari stimati ogni minuto
   setInterval(() => { if (document.visibilityState === 'visible' && $('#view-giro').classList.contains('active') && !document.querySelector('.sheet:not([hidden])')) render(); }, 60000);
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');

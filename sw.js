@@ -1,8 +1,8 @@
 // Funzionamento offline: l'app (non le mappe) resta disponibile anche senza rete.
-const VERSION = 'giro-v1';
+const VERSION = 'giro-v2';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/db.js', 'js/geocode.js', 'js/routing.js', 'js/optimizer.js', 'js/opt-worker.js',
+  'js/app.js', 'js/db.js', 'js/geocode.js', 'js/routing.js', 'js/optimizer.js', 'js/opt-worker.js', 'js/icons.js',
   'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'icons/icon-180.png', 'icons/icon-192.png',
 ];
 self.addEventListener('install', e => {
