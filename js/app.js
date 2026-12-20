@@ -229,7 +229,7 @@ function initMap() {
   geo.on('trackuserlocationstart', () => $('#btn-locate').classList.add('active'));
   geo.on('trackuserlocationend', () => $('#btn-locate').classList.remove('active'));
   map.on('style.load', () => { addRouteLayers(); });
-  map.once('load', () => renderMarkers(true));
+  map.once('load', () => { renderMarkers(true); document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'); });
   $('#btn-locate').onclick = () => geo.trigger();
   $('#btn-fit').onclick = () => fitMap(true);
 }
@@ -308,7 +308,7 @@ function panelHeights() {
   const vh = window.innerHeight;
   const avail = vh - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tabs-h')) || 62) - 40 - safeTop();
   const empty = !route?.stops.length ? $('#stop-list').offsetHeight : 0;
-  const head = $('#route-head').offsetHeight + $('#next-card').offsetHeight + empty + 26;
+  const head = $("#route-head").offsetHeight + $("#next-card").offsetHeight + empty + 36;
   const low = Math.min(Math.max(head, 170), avail * 0.78);
   return { low, mid: Math.max(low, avail * 0.6), high: avail - 8 };
 }
@@ -332,7 +332,7 @@ function initPanelDrag() {
     dragging = true; moved = false;
     startY = e.clientY; startH = panel.offsetHeight;
     panel.classList.add('dragging');
-    panel.setPointerCapture?.(e.pointerId);
+    try { panel.setPointerCapture?.(e.pointerId); } catch {}
   };
   const move = e => {
     if (!dragging) return;
@@ -381,7 +381,7 @@ function render() {
     : (settings.depot ? 'Nessuna fermata' : 'Imposta la filiale per iniziare');
   let line = '';
   if (all) {
-    line += `<span><b>${done}</b> di ${all} fatte</span>`;
+    if (started) line += `<span><b>${done}</b> di ${all} fatte</span>`;
     if (list.length && plan.end != null) line += `<span>rientro <b>${secToHHMM(plan.end)}</b></span>`;
     if (list.length) line += `<span><b>${fmtKm(plan.dist)}</b> da fare</span>`;
     if (plan.lateCount) line += `<span class="bad">${plan.lateCount} in ritardo</span>`;
@@ -400,12 +400,12 @@ function render() {
   head.innerHTML = `
     <div class="rh">
       <div class="rh-top">
-        <div style="flex:1;min-width:0"><div class="rh-title">${title}</div><div class="rh-sub">${sub}</div></div>
+        <div style="flex:1;min-width:0"><div class="rh-title">${title}${live ? `<span class="rh-since">dalle ${secToHHMM(secOfDay(new Date(route.startedAt)))}</span>` : ''}</div>${live ? '' : `<div class="rh-sub">${sub}</div>`}</div>
         ${live ? `<button class="round-btn ${route.dirty ? '' : 'soft'}" id="a-opt" aria-label="Ricalcola il giro">${icon('bolt')}</button>` : ''}
         ${finished ? '' : `<button class="round-btn" id="a-add" aria-label="Aggiungi fermata">${icon('plus')}</button>`}
       </div>
-      ${all ? `<div class="progress" role="progressbar" aria-valuenow="${done}" aria-valuemax="${all}"><div style="width:${done / all * 100}%"></div></div>
-      <div class="stats-line">${line}</div>` : ''}
+      ${all && started ? `<div class="progress" role="progressbar" aria-label="Fermate fatte" aria-valuenow="${done}" aria-valuemax="${all}"><div style="width:${done / all * 100}%"></div></div>` : ''}
+      ${all ? `<div class="stats-line">${line}</div>` : ''}
     </div>
     ${actions ? `<div class="actions">${actions}</div>` : ''}`;
   $('#a-add')?.addEventListener('click', () => openAdd());
@@ -420,8 +420,10 @@ function render() {
   if (next && started && !finished) {
     const e = plan.etas[next.id];
     const late = e?.late;
+    const enter = render.lastNext && render.lastNext !== next.id;
+    render.lastNext = next.id;
     nc.innerHTML = `
-      <div class="next ${isPickup(next) ? 'pickup' : ''} ${late ? 'late' : ''}">
+      <div class="next ${isPickup(next) ? 'pickup' : ''} ${late ? 'late' : ''} ${enter ? 'enter' : ''}">
         <div class="next-top" id="next-open">
           <div class="next-num">${stopNumber(next)}</div>
           <div class="next-main">
@@ -434,9 +436,9 @@ function render() {
         ${next.notes ? `<div class="note">${esc(next.notes)}</div>` : ''}
         <div class="thumbs" id="next-thumbs"></div>
         <div class="next-actions">
-          <button class="btn filled big nav" id="n-nav">${icon('nav')}Naviga</button>
-          <button class="btn green big" id="n-ok">${icon('check')}${isPickup(next) ? 'Ritirato' : 'Consegnato'}</button>
-          <button class="btn red-t big" id="n-fail">${icon('xmark')}${isPickup(next) ? 'Non ritirato' : 'Non consegnato'}</button>
+          <button class="btn filled" id="n-nav">${icon('nav')}Naviga</button>
+          <button class="btn green" id="n-ok">${icon('check')}${isPickup(next) ? 'Ritirato' : 'Consegnato'}</button>
+          <button class="btn red-t" id="n-fail">${icon('xmark')}${isPickup(next) ? 'Non ritirato' : 'Non consegnato'}</button>
         </div>
       </div>`;
     fillThumbs($('#next-thumbs'), next);
@@ -536,6 +538,8 @@ async function startRoute() {
   route.startedAt = Date.now();
   await save();
   render();
+  // il pannello cresce con la scheda della prossima fermata: riadatta la mappa allo spazio rimasto
+  setTimeout(() => fitMap(true), 500);
   toast('Giro iniziato. Buon lavoro!');
 }
 
@@ -741,9 +745,11 @@ function renderStop() {
     </div>
     <div class="sd-actions">
       ${pending ? `
-        <button class="btn filled big full" id="sd-nav">${icon('nav')}Naviga</button>
-        <button class="btn green" data-st="ok">${icon('check')}${isPickup(s) ? 'Ritirato' : 'Consegnato'}</button>
-        <button class="btn red-t" data-st="fail">${icon('xmark')}${isPickup(s) ? 'Non ritirato' : 'Non consegnato'}</button>
+        <div class="next-actions full">
+          <button class="btn filled" id="sd-nav">${icon('nav')}Naviga</button>
+          <button class="btn green" data-st="ok">${icon('check')}${isPickup(s) ? 'Ritirato' : 'Consegnato'}</button>
+          <button class="btn red-t" data-st="fail">${icon('xmark')}${isPickup(s) ? 'Non ritirato' : 'Non consegnato'}</button>
+        </div>
         <button class="btn tinted full" id="sd-restart">${icon('restart')}Ricomincia il giro da qui</button>`
       : `<button class="btn tinted full" data-st="pending">${icon('restart')}Rimetti da fare</button>`}
     </div>

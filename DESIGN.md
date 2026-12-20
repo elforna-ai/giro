@@ -23,7 +23,7 @@ typography:
   family: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif"
   body: { size: 17px, lineHeight: 1.35, letterSpacing: "-0.01em" }
   large-title: { size: 34px, weight: 700, letterSpacing: "-0.02em" }
-  tab-label: { size: 10.5px, weight: 600 }
+  tab-label: { size: 11px, weight: 600 }
   numerals: tabular-nums
 rounded:
   panel: 30px
@@ -66,7 +66,7 @@ iOS system palette, swapped for the dark variants in dark mode. Blue is the only
 
 ## Typography
 
-The system font only (SF Pro on iPhone). Body 17px, large titles 34px bold with tight tracking, tab labels 10.5px semibold. All numbers that change (ETAs, counts, km) use tabular figures so they don't jitter.
+The system font only (SF Pro on iPhone). Body 17px, large titles 34px bold with tight tracking, tab labels 11px semibold (11px is the floor for any functional text). All numbers that change (ETAs, counts, km) use tabular figures so they don't jitter.
 
 **The No-Eyebrow Rule.** No small uppercase kicker labels above titles; context goes in the subtitle or a tag.
 
@@ -80,7 +80,7 @@ The system font only (SF Pro on iPhone). Body 17px, large titles 34px bold with 
 
 ## Elevation & Depth
 
-Depth comes from the glass material, not from stacked shadows: `blur(28px) saturate(180%)`, a tinted fill, a 1px inner top highlight, a hairline rim, and one soft drop shadow. When the system asks for reduced transparency, glass becomes a near-opaque fill with no blur.
+Depth comes from the glass material, not from stacked shadows: `blur(28px) saturate(180%)`, a tinted fill, a 1px inner top highlight, a hairline rim, a specular edge (a 1px gradient border, bright at the top-left and fading along the sides, drawn with a masked `::before`), and one soft drop shadow. The route panel uses a denser fill (74% light, 72% dark) so text stays readable in sunlight. When the system asks for reduced transparency, glass becomes a near-opaque fill with no blur.
 
 **The One Material Rule.** Every floating surface (panel, tab bar, map controls, toast, pick bar) uses the same `.glass` material; don't invent a second recipe.
 
@@ -90,13 +90,14 @@ Continuous, generous rounding: panel 30px, tab capsule 31px, buttons fully round
 
 ## Components
 
-- **Glass panel:** grabber, header (title "Oggi", progress bar, stats line, actions), next-stop card, stop list. While a route is live the header compacts to a round bolt (re-optimise) and plus.
+- **Glass panel:** grabber, header (title "Oggi", progress bar, stats line, actions), next stop, stop list. While a route is live the header compacts: start time inline after the title, a round bolt (re-optimise) and plus; progress and "fatte" appear only once the route has started.
 - **Floating tab bar:** four tabs (Giro, Storico, Statistiche, Impostazioni), icon over label, active tab blue on a soft fill.
-- **Next-stop card:** 54px blue number tile, address, sub-line, ETA, tags (time window, pickup, parcels), note in a yellow tint, photo thumbnails, then Naviga (full width) and Consegnato / Non consegnato.
+- **Next stop:** sits directly on the panel glass under a hairline (never a card inside the panel): 54px number tile, address, sub-line, ETA, tags, note in a yellow tint, photo thumbnails, then the action trio. When the next stop changes it enters with a short rise-and-unblur (the one authored motion moment).
+- **Action trio:** Naviga (blue) · Consegnato (green) · Non consegnato (red tint) in one row, icon over label, 70px tall, columns .86fr / 1fr / 1.16fr so the longest label fits on one line; filled ones carry a soft colour shadow. The same trio is used in the stop sheet.
 - **Inset grouped list:** rows with number, address, ETA; finished rows dim with a green or grey check.
 - **Buttons:** filled (blue), tinted (blue on blue-tint), gray, green, green-tint, red-tint; `.big` for primary actions; round icon buttons.
 - **Segmented control and stepper:** iOS style for navigator choice, appearance, order (Prima/Auto/Ultima), stop duration.
-- **Map pins:** blue capsule numbered; purple for pickup; red when late; the next stop larger with a ring; green when delivered; grey when failed.
+- **Map pins:** blue capsule numbered; purple for pickup; red when late; the next stop larger (44px) with a slow pulsing halo in its own colour; finished stops shrink to 22px green or grey dots so pending stops stay readable.
 - **Sheets:** slide up from the bottom with a spring ease, sticky blurred top bar with grabber and "Fine".
 - **Toast:** glass pill dropping from the top.
 
@@ -108,9 +109,11 @@ Continuous, generous rounding: panel 30px, tab capsule 31px, buttons fully round
 - **Do** use the shared inline SVG icon set (stroke 1.8, SF Symbols style).
 - **Do** ease sheets and panel detents with `cubic-bezier(.32,.72,0,1)` and respect reduced motion.
 - **Do** keep the three next-stop actions reachable in the low detent.
+- **Do** keep the map attribution collapsed to its info button.
 
 ### Don't:
 - **Don't** use emoji as icons.
 - **Don't** add uppercase eyebrow/kicker labels.
 - **Don't** put opaque full-width bars over the map.
 - **Don't** use green or red outside delivery outcomes and lateness.
+- **Don't** nest a card inside the glass panel.

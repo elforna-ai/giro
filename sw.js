@@ -1,5 +1,5 @@
 // Funzionamento offline: l'app (non le mappe) resta disponibile anche senza rete.
-const VERSION = 'giro-v2';
+const VERSION = 'giro-v3';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
   'js/app.js', 'js/db.js', 'js/geocode.js', 'js/routing.js', 'js/optimizer.js', 'js/opt-worker.js', 'js/icons.js',
