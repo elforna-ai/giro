@@ -147,7 +147,7 @@ body.picking #tabs, body.picking #panel, body.picking #map-ctrls { display: none
 .rh-since { font-size: 16px; font-weight: 500; color: var(--label2); letter-spacing: 0; margin-left: 10px; font-variant-numeric: tabular-nums; }
 .rh-sub { font-size: 14px; color: var(--label2); margin-top: 1px; }
 .round-btn { width: 44px; height: 44px; border-radius: 22px; display: grid; place-items: center; background: var(--blue); color: #fff; flex: none;
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--blue) 35%, transparent); }
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 4px 10px rgba(0, 0, 0, .16); }
 .round-btn .i { stroke-width: 2.3; }
 .round-btn.soft { background: var(--blue-tint); color: var(--blue-fg); box-shadow: none; }
 .rh-top .round-btn + .round-btn { margin-left: -2px; }
@@ -211,8 +211,7 @@ body.picking #tabs, body.picking #panel, body.picking #map-ctrls { display: none
 .next-actions { display: grid; grid-template-columns: .86fr 1fr 1.16fr; gap: 8px; margin-top: 14px; }
 .next-actions .btn { flex-direction: column; gap: 4px; min-height: 70px; padding: 8px 4px; border-radius: 20px; font-size: 15px; line-height: 1.1; letter-spacing: -.02em; }
 .next-actions .btn .i { width: 25px; height: 25px; stroke-width: 2.2; }
-.next-actions .btn.filled { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 6px 16px color-mix(in srgb, var(--blue) 32%, transparent); }
-.next-actions .btn.green { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 6px 16px color-mix(in srgb, var(--green) 32%, transparent); }
+.next-actions .btn.filled, .next-actions .btn.green { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 4px 10px rgba(0, 0, 0, .14); }
 
 /* Liste raggruppate (inset grouped) */
 .group-title { padding: 18px 20px 6px; font-size: 13px; font-weight: 600; color: var(--label2); text-transform: uppercase; letter-spacing: .02em;

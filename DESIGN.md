@@ -93,7 +93,7 @@ Continuous, generous rounding: panel 30px, tab capsule 31px, buttons fully round
 - **Glass panel:** grabber, header (title "Oggi", progress bar, stats line, actions), next stop, stop list. While a route is live the header compacts: start time inline after the title, a round bolt (re-optimise) and plus; progress and "fatte" appear only once the route has started.
 - **Floating tab bar:** four tabs (Giro, Storico, Statistiche, Impostazioni), icon over label, active tab blue on a soft fill.
 - **Next stop:** sits directly on the panel glass under a hairline (never a card inside the panel): 54px number tile, address, sub-line, ETA, tags, note in a yellow tint, photo thumbnails, then the action trio. When the next stop changes it enters with a short rise-and-unblur (the one authored motion moment).
-- **Action trio:** Naviga (blue) · Consegnato (green) · Non consegnato (red tint) in one row, icon over label, 70px tall, columns .86fr / 1fr / 1.16fr so the longest label fits on one line; filled ones carry a soft colour shadow. The same trio is used in the stop sheet.
+- **Action trio:** Naviga (blue) · Consegnato (green) · Non consegnato (red tint) in one row, icon over label, 70px tall, columns .86fr / 1fr / 1.16fr so the longest label fits on one line; filled ones carry a light inner top highlight and a soft neutral shadow (never a coloured glow). The same trio is used in the stop sheet.
 - **Inset grouped list:** rows with number, address, ETA; finished rows dim with a green or grey check.
 - **Buttons:** filled (blue), tinted (blue on blue-tint), gray, green, green-tint, red-tint; `.big` for primary actions; round icon buttons.
 - **Segmented control and stepper:** iOS style for navigator choice, appearance, order (Prima/Auto/Ultima), stop duration.
