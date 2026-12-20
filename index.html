@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>Giro</title>
+  <meta name="theme-color" content="#14171c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Giro">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <main>
+    <!-- GIRO -->
+    <section id="view-giro" class="view active">
+      <div id="map-wrap">
+        <div id="map"></div>
+        <button id="btn-map-size" class="map-btn" aria-label="Ingrandisci mappa">⤢</button>
+        <div id="pick-ui" hidden>
+          <div class="crosshair"></div>
+          <div class="pick-bar">
+            <button class="btn ghost" id="pick-cancel">Annulla</button>
+            <button class="btn primary" id="pick-ok">Usa questo punto</button>
+          </div>
+        </div>
+      </div>
+      <div id="panel">
+        <div id="route-head"></div>
+        <div id="next-card"></div>
+        <div id="stop-list"></div>
+      </div>
+    </section>
+
+    <!-- STORICO -->
+    <section id="view-storico" class="view">
+      <header class="view-head"><h1>Storico</h1></header>
+      <div class="pad">
+        <input id="hist-search" class="input" type="search" placeholder="Cerca indirizzo o nota in tutti i giri…" autocomplete="off">
+        <div id="hist-results"></div>
+        <div id="hist-list"></div>
+      </div>
+    </section>
+
+    <!-- STATISTICHE -->
+    <section id="view-stats" class="view">
+      <header class="view-head"><h1>Statistiche</h1></header>
+      <div class="pad">
+        <div class="seg" id="stats-period">
+          <button data-p="week" class="on">Settimana</button>
+          <button data-p="month">Mese</button>
+          <button data-p="year">Anno</button>
+          <button data-p="all">Sempre</button>
+        </div>
+        <div id="stats-body"></div>
+      </div>
+    </section>
+
+    <!-- IMPOSTAZIONI -->
+    <section id="view-settings" class="view">
+      <header class="view-head"><h1>Impostazioni</h1></header>
+      <div class="pad" id="settings-body"></div>
+    </section>
+  </main>
+
+  <nav id="tabs">
+    <button data-view="giro" class="on"><span class="ico">🗺️</span>Giro</button>
+    <button data-view="storico"><span class="ico">📅</span>Storico</button>
+    <button data-view="stats"><span class="ico">📊</span>Statistiche</button>
+    <button data-view="settings"><span class="ico">⚙️</span>Impostazioni</button>
+  </nav>
+
+  <!-- Fogli a comparsa -->
+  <div id="sheet-backdrop" hidden></div>
+
+  <div class="sheet" id="sheet-add" hidden>
+    <div class="sheet-grip"></div>
+    <div class="search-row">
+      <input id="add-input" class="input" type="search" placeholder="Scrivi l'indirizzo…" autocomplete="off" autocorrect="off" enterkeyhint="search">
+      <button class="icon-btn" data-close aria-label="Chiudi">✕</button>
+    </div>
+    <div class="add-tools">
+      <button class="tool" id="add-map">🗺️<span>Mappa</span></button>
+      <button class="tool" id="add-scan">📷<span>Scansiona</span></button>
+      <button class="tool" id="add-voice">🎙️<span>Voce</span></button>
+    </div>
+    <div id="add-hint" class="hint" hidden></div>
+    <div id="add-results"></div>
+  </div>
+
+  <div class="sheet tall" id="sheet-stop" hidden>
+    <button class="icon-btn sheet-x" data-close aria-label="Chiudi">✕</button>
+    <div class="sheet-grip"></div>
+    <div id="stop-body"></div>
+  </div>
+
+  <div class="sheet tall" id="sheet-route" hidden>
+    <button class="icon-btn sheet-x" data-close aria-label="Chiudi">✕</button>
+    <div class="sheet-grip"></div>
+    <div id="route-body"></div>
+  </div>
+
+  <div id="photo-viewer" hidden>
+    <img id="photo-big" alt="">
+    <div class="pv-bar">
+      <button class="btn danger" id="pv-delete">Elimina</button>
+      <button class="btn" id="pv-close">Chiudi</button>
+    </div>
+  </div>
+
+  <div id="toast" hidden></div>
+  <div id="busy" hidden><div class="busy-box"><div class="spinner"></div><div id="busy-text">Calcolo…</div></div></div>
+
+  <input type="file" id="photo-input" accept="image/*" multiple hidden>
+  <input type="file" id="scan-input" accept="image/*" capture="environment" hidden>
+  <input type="file" id="import-input" accept="application/json,.json" hidden>
+
+  <script src="vendor/maplibre-gl.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
